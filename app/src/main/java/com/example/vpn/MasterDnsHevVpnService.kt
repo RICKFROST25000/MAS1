@@ -181,16 +181,15 @@ class MasterDnsHevVpnService : VpnService() {
         // Stage 3: Start MasterDnsVPN engine
         TunnelStateHolder.setState(TunnelConnectionState.STARTING_MASTERDNS, profileId)
         TunnelStateHolder.updateStage(3, StartupStepStatus.ACTIVE, "Launching for ${availability.selectedAbi}")
-        val selectedAbi = AbiSelector.selectBestAbi() ?: "arm64-v8a"
-        val binFile = File(filesDir, "engine/$selectedAbi/masterdnsvpn")
-        if (!binFile.exists() || !binFile.canExecute()) {
-            failStartup(3, profileId, "Executable not present or blocked by Android W^X. Use libmasterdns_bridge.so built via GitHub Actions.")
+        val selectedAbi = availability.selectedAbi ?: run {
+            failStartup(3, profileId, "No supported Android ABI is available.")
             return
         }
+        val masterDnsLogPath = File(configFiles.profileDirPath, "masterdns.log").absolutePath
         val startResult = masterDnsProcess.start(
-            binaryPath = binFile.absolutePath,
             configPath = configFiles.masterDnsConfigPath,
-            workingDir = File(configFiles.profileDirPath),
+            resolversPath = configFiles.resolversFilePath,
+            logPath = masterDnsLogPath,
             secretsToRedact = listOfNotNull(profile.encryptionKey.takeIf { it.isNotBlank() }),
             scope = serviceScope
         )
@@ -235,7 +234,8 @@ class MasterDnsHevVpnService : VpnService() {
         }
         TunnelStateHolder.updateStage(5, StartupStepStatus.PASSED, "Ready (${socksReady.latencyMs}ms, UDP=${if (udpSupported) "yes" else "no"})")
         if (profile.udpMode == UdpForwardingMode.UDP_NATIVE && !udpSupported) {
-            logAsync(LogSeverity.WARN, "SOCKS5", "Native UDP ASSOCIATE requested but listener did not confirm support.", profileId)
+            failStartup(5, profileId, "UDP-in-UDP was selected but MasterDnsVPN did not accept SOCKS5 UDP ASSOCIATE.")
+            return
         }
 
         // Stage 6: Create Android TUN interface
@@ -248,7 +248,9 @@ class MasterDnsHevVpnService : VpnService() {
                 .addAddress(profile.tunIpv4, 30)
                 .addRoute("0.0.0.0", 0)
                 .addDnsServer("1.1.1.1")
-                .addDisallowedApplication(packageName) // Extra loop protection for self traffic
+            // Keep this UID inside the VPN so its direct connectivity check tests the
+            // real TUN route. MasterDnsVPN resolver sockets are protected individually
+            // through FD_CONTROL_UNIX_SOCKET instead of excluding the whole application.
             if (profile.ipv6Enabled) {
                 builder.addAddress(profile.tunIpv6, 126)
                 builder.addRoute("::", 0)
@@ -282,16 +284,17 @@ class MasterDnsHevVpnService : VpnService() {
         }
         TunnelStateHolder.updateStage(8, StartupStepStatus.PASSED, "HEV active")
 
-        // Stage 9: Connectivity verification via SOCKS5 TCP CONNECT
+        // Stage 9: Direct app-UID traffic test. This socket is intentionally not
+        // protected, so Android must route it through the VPN TUN and HEV.
         TunnelStateHolder.setState(TunnelConnectionState.CHECKING_CONNECTIVITY, profileId)
-        TunnelStateHolder.updateStage(9, StartupStepStatus.ACTIVE, "Testing TCP forwarding through SOCKS5")
-        val connectCheck = Socks5Probe.probeTcpConnect(profile.listenIp, profile.listenPort, "1.1.1.1", 443, timeoutMs = 4000)
+        TunnelStateHolder.updateStage(9, StartupStepStatus.ACTIVE, "Testing direct TCP traffic through Android VPN routing")
+        val connectCheck = Socks5Probe.probeDirectTcpConnect("1.1.1.1", 443, timeoutMs = 6000)
         if (connectCheck !is Socks5ProbeResult.Ready) {
             val detail = (connectCheck as? Socks5ProbeResult.Failed)?.reason ?: "Unknown error"
-            failStartup(9, profileId, "Connectivity check failed: $detail")
+            failStartup(9, profileId, "End-to-end VPN traffic test failed: $detail")
             return
         }
-        TunnelStateHolder.updateStage(9, StartupStepStatus.PASSED, "TCP tunnel verified (${connectCheck.latencyMs}ms)")
+        TunnelStateHolder.updateStage(9, StartupStepStatus.PASSED, "Direct VPN-routed TCP connection verified (${connectCheck.latencyMs}ms)")
 
         // Stage 10: Connected
         sessionStartMs = System.currentTimeMillis()
