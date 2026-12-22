@@ -9,6 +9,13 @@ import com.example.core.model.VpnProfile
  */
 object MasterDnsConfigGenerator {
 
+    private fun balancingStrategyCode(profile: VpnProfile): Int = when (profile.resolverBalancing) {
+        com.example.core.model.ResolverBalancingStrategy.RANDOM -> 1
+        com.example.core.model.ResolverBalancingStrategy.ROUND_ROBIN -> 2
+        com.example.core.model.ResolverBalancingStrategy.LEAST_LATENCY -> 4
+        com.example.core.model.ResolverBalancingStrategy.ADAPTIVE_SCORE -> 9
+    }
+
     fun escapeTomlString(value: String): String {
         val sb = StringBuilder(value.length + 2)
         sb.append('"')
@@ -62,7 +69,6 @@ object MasterDnsConfigGenerator {
             appendLine("DOMAINS = [$domainsList]")
             appendLine("LISTEN_IP = ${escapeTomlString(profile.listenIp)}")
             appendLine("LISTEN_PORT = ${profile.listenPort}")
-            appendLine("RESOLVERS_FILE = ${escapeTomlString(files.resolversFilePath)}")
             appendLine()
             appendLine("# Encryption (must match server DATA_ENCRYPTION_METHOD and encrypt_key.txt)")
             appendLine("DATA_ENCRYPTION_METHOD = ${profile.encryptionMethod.code}")
@@ -73,16 +79,10 @@ object MasterDnsConfigGenerator {
             appendLine("SETUP_PACKET_DUPLICATION_COUNT = $effectiveSetup")
             appendLine()
             appendLine("# Resolver pool and connection tuning")
-            appendLine("RESOLVER_BALANCING_STRATEGY = ${escapeTomlString(profile.resolverBalancing.configValue)}")
-            appendLine("FAST_START = ${profile.fastStartEnabled}")
-            appendLine("CONNECT_TIMEOUT_SEC = ${profile.connectTimeoutSec}")
-            appendLine("IPV6_ENABLED = ${profile.ipv6Enabled}")
+            appendLine("RESOLVER_BALANCING_STRATEGY = ${balancingStrategyCode(profile)}")
             appendLine()
             appendLine("# Android VpnService upstream UDP socket protection (Unix socket SCM_RIGHTS)")
-            appendLine("PROTECT_SOCKET_PATH = ${escapeTomlString(files.protectSocketPath)}")
-            appendLine()
-            appendLine("# SOCKS5 UDP relay compatibility mode")
-            appendLine("SOCKS5_UDP_ASSOCIATE = ${profile.udpMode == com.example.core.model.UdpForwardingMode.UDP_NATIVE}")
+            appendLine("FD_CONTROL_UNIX_SOCKET = ${escapeTomlString(files.protectSocketPath)}")
         }
     }
 }
