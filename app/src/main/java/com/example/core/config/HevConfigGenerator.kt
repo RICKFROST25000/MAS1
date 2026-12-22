@@ -10,8 +10,10 @@ import com.example.core.model.VpnProfile
 object HevConfigGenerator {
 
     fun generateHevConfigYaml(profile: VpnProfile): String {
+        // HEV only supports "tcp" and "udp" as UDP relay transports. Neither
+        // value disables UDP. MasterDnsVPN currently accepts DNS/53 only.
         val udpSetting = when (profile.udpMode) {
-            UdpForwardingMode.DISABLED -> "tcp" // HEV config fallback; no UDP socket relay requested
+            UdpForwardingMode.DISABLED -> "tcp" // Legacy profiles are treated as TCP relay mode.
             UdpForwardingMode.UDP_OVER_TCP -> "tcp"
             UdpForwardingMode.UDP_NATIVE -> "udp"
         }
@@ -36,6 +38,7 @@ object HevConfigGenerator {
             appendLine("socks5:")
             appendLine("  address: ${profile.listenIp}")
             appendLine("  port: ${profile.listenPort}")
+            appendLine("  # UDP transport; MasterDnsVPN's current SOCKS5 UDP path is DNS/53 only.")
             appendLine("  udp: '$udpSetting'")
             appendLine()
             appendLine("misc:")
