@@ -32,52 +32,26 @@ class EngineAssetInspector(private val context: Context) {
     }
 
     private fun inspectMasterDns(selectedAbi: String?): Pair<Boolean, String> {
-        if (selectedAbi == null) {
-            return false to "Device ABI not in supported list (${UpstreamPins.SUPPORTED_ABIS.joinToString()})"
+        if (selectedAbi != "armeabi-v7a") {
+            return false to "This build supports armeabi-v7a only; selected ABI was $selectedAbi"
         }
-        // Check for real Go c-shared JNI bridge library (built via -buildmode=c-shared, NOT a renamed binary)
-        val nativeDirPath = context.applicationInfo.nativeLibraryDir
-        if (!nativeDirPath.isNullOrBlank()) {
-            val cSharedLib = File(nativeDirPath, "libmasterdns_bridge.so")
-            if (cSharedLib.exists() && isValidElfSharedObject(cSharedLib)) {
-                return true to "Go c-shared bridge ready ($selectedAbi): ${cSharedLib.name}"
-            }
+        val result = MasterDnsNative.ensureLoaded()
+        return if (result.isSuccess) {
+            true to "MasterDnsVPN JNI bridge loaded successfully (armeabi-v7a)"
+        } else {
+            false to "MasterDnsVPN JNI bridge failed to load: ${result.exceptionOrNull()?.message}"
         }
-        // Check for real packaged executable inside app assets or private engine dir
-        val extractedBin = File(context.filesDir, "engine/$selectedAbi/masterdnsvpn")
-        if (extractedBin.exists() && extractedBin.canExecute() && isValidElfExecutable(extractedBin)) {
-            return true to "Executable ready ($selectedAbi): ${extractedBin.name}"
-        }
-        val assetExists = runCatching {
-            context.assets.list("bin/$selectedAbi")?.contains("masterdnsvpn") == true
-        }.getOrDefault(false)
-        if (assetExists) {
-            return false to "Asset found for $selectedAbi, but Android targetSdk ${context.applicationInfo.targetSdkVersion} enforces W^X; build libmasterdns_bridge.so via -buildmode=c-shared in GitHub Actions."
-        }
-        return false to "Not bundled in this APK ($selectedAbi). Build MasterDnsVPN (${UpstreamPins.MASTERDNS_TAG}) via the GitHub Actions workflow."
     }
 
     private fun inspectHev(selectedAbi: String?): Pair<Boolean, String> {
-        if (selectedAbi == null) {
-            return false to "Device ABI not in supported list (${UpstreamPins.SUPPORTED_ABIS.joinToString()})"
+        if (selectedAbi != "armeabi-v7a") {
+            return false to "This build supports armeabi-v7a only; selected ABI was $selectedAbi"
         }
-        val nativeDirPath = context.applicationInfo.nativeLibraryDir
-        val hevSo = if (!nativeDirPath.isNullOrBlank()) File(nativeDirPath, "lib${UpstreamPins.HEV_NATIVE_LIB}.so") else null
-        val hevExists = hevSo != null && hevSo.exists()
-        val hasJniClass = runCatching {
-            Class.forName(UpstreamPins.HEV_JNI_CLASS)
-            true
-        }.getOrDefault(false)
-
-        return when {
-            hevExists && isValidElfSharedObject(hevSo) && hasJniClass ->
-                true to "Official ${UpstreamPins.HEV_JNI_CLASS} & ${hevSo.name} verified ($selectedAbi)"
-            hevExists && !hasJniClass ->
-                false to "${hevSo.name} found, but missing ${UpstreamPins.HEV_JNI_CLASS} class from hev-socks5-tunnel.aar"
-            hasJniClass && !hevExists ->
-                false to "${UpstreamPins.HEV_JNI_CLASS} found, but lib${UpstreamPins.HEV_NATIVE_LIB}.so missing for $selectedAbi"
-            else ->
-                false to "Not bundled in this APK ($selectedAbi). Package official hev-socks5-tunnel.aar (${UpstreamPins.HEV_TAG}) via GitHub Actions."
+        val result = HevTunnelBridge().ensureLoaded()
+        return if (result.isSuccess) {
+            true to "HEV JNI class and native library loaded successfully (armeabi-v7a)"
+        } else {
+            false to "HEV native loading failed: ${result.exceptionOrNull()?.message}"
         }
     }
 
