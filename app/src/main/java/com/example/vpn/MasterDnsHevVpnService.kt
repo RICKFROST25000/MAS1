@@ -56,14 +56,6 @@ class MasterDnsHevVpnService : VpnService() {
 
     private var tunInterface: ParcelFileDescriptor? = null
     private var protectServer: UnixProtectSocketServer? = null
-    private val masterDnsProcess = MasterDnsProcessManager { isError, line ->
-        logAsync(
-            severity = if (isError) LogSeverity.WARN else LogSeverity.INFO,
-            tag = "MASTERDNS",
-            message = line,
-            profileId = currentProfileId
-        )
-    }
     private val hevBridge = HevTunnelBridge()
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var currentProfileId: Int? = null
@@ -107,8 +99,8 @@ class MasterDnsHevVpnService : VpnService() {
 
     override fun onDestroy() {
         runCatching { unregisterNetworkCallback() }
-        masterDnsProcess.stop()
         runCatching { hevBridge.stopService() }
+        runCatching { MasterDnsNative.stop() }
         runCatching { protectServer?.stop() }
         runCatching { tunInterface?.close() }
         tunInterface = null
@@ -182,29 +174,22 @@ class MasterDnsHevVpnService : VpnService() {
         TunnelStateHolder.setState(TunnelConnectionState.STARTING_MASTERDNS, profileId)
         TunnelStateHolder.updateStage(3, StartupStepStatus.ACTIVE, "Launching for ${availability.selectedAbi}")
         val selectedAbi = AbiSelector.selectBestAbi() ?: "arm64-v8a"
-        val binFile = File(filesDir, "engine/$selectedAbi/masterdnsvpn")
-        if (!binFile.exists() || !binFile.canExecute()) {
-            failStartup(3, profileId, "Executable not present or blocked by Android W^X. Use libmasterdns_bridge.so built via GitHub Actions.")
-            return
-        }
-        val startResult = masterDnsProcess.start(
-            binaryPath = binFile.absolutePath,
+        val masterDnsLog = File(configFiles.profileDirPath, "masterdnsvpn.log")
+        val startResult = MasterDnsNative.start(
             configPath = configFiles.masterDnsConfigPath,
-            workingDir = File(configFiles.profileDirPath),
-            secretsToRedact = listOfNotNull(profile.encryptionKey.takeIf { it.isNotBlank() }),
-            scope = serviceScope
+            logPath = masterDnsLog.absolutePath
         )
         if (startResult.isFailure) {
             failStartup(3, profileId, "MasterDnsVPN launch failed: ${startResult.exceptionOrNull()?.message}")
             return
         }
-        TunnelStateHolder.updateStage(3, StartupStepStatus.PASSED, "Spawned with profile TOML")
+        TunnelStateHolder.updateStage(3, StartupStepStatus.PASSED, "Started native Go engine")
 
         // Stage 4: Verify MasterDnsVPN process
         TunnelStateHolder.setState(TunnelConnectionState.VERIFYING_PROCESS, profileId)
         TunnelStateHolder.updateStage(4, StartupStepStatus.ACTIVE, "Checking process stability")
         delay(400L)
-        if (!masterDnsProcess.isProcessAlive) {
+        if (!MasterDnsNative.isRunning()) {
             failStartup(4, profileId, "MasterDnsVPN process exited unexpectedly. Check Diagnostics logs.")
             return
         }
@@ -220,7 +205,7 @@ class MasterDnsHevVpnService : VpnService() {
                 socksReady = probe
                 break
             }
-            if (!masterDnsProcess.isProcessAlive) break
+            if (!MasterDnsNative.isRunning()) break
             TunnelStateHolder.updateMetrics { it.copy(retryCount = attempt) }
             delay(backoff.delayForAttempt(attempt).coerceAtMost(4000L))
         }
@@ -318,11 +303,12 @@ class MasterDnsHevVpnService : VpnService() {
         statsJob = null
         unregisterNetworkCallback()
 
-        // Reverse shutdown order: HEV -> TUN -> MasterDnsVPN -> Protect Socket
+        // Stop HEV before closing the TUN fd, then stop MasterDnsVPN while
+        // the protect socket remains available for orderly socket cleanup.
         runCatching { hevBridge.stopService() }
+        runCatching { MasterDnsNative.stop() }
         runCatching { tunInterface?.close() }
         tunInterface = null
-        masterDnsProcess.stop()
         runCatching { protectServer?.stop() }
         protectServer = null
 
@@ -355,7 +341,7 @@ class MasterDnsHevVpnService : VpnService() {
         statsJob = serviceScope.launch {
             while (isActive) {
                 delay(1000L)
-                if (!masterDnsProcess.isProcessAlive || !hevBridge.isRunning()) {
+                if (!MasterDnsNative.isRunning() || !hevBridge.isRunning()) {
                     logAsync(LogSeverity.ERROR, "VPN", "Engine stopped unexpectedly during session.", profile.id)
                     shutdownTunnel("Engine stopped unexpectedly", markAsError = true)
                     break
