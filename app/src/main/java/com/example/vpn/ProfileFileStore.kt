@@ -21,7 +21,7 @@ class ProfileFileStore(private val context: Context) {
         return ProfileConfigFiles(
             profileDirPath = dir.absolutePath,
             masterDnsConfigPath = File(dir, "client_config.toml").absolutePath,
-            resolversFilePath = File(dir, "resolvers.txt").absolutePath,
+            resolversFilePath = File(dir, "client_resolvers.txt").absolutePath,
             hevConfigPath = File(dir, "hev_config.yaml").absolutePath,
             protectSocketPath = File(dir, "protect.sock").absolutePath
         )
