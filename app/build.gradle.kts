@@ -15,6 +15,7 @@ android {
   defaultConfig {
     applicationId = "com.aistudio.masterdnsvpn.rkvptz"
     minSdk = 28
+    ndk { abiFilters += "armeabi-v7a" }
     targetSdk = 37
     versionCode = 1
     versionName = "1.0"
