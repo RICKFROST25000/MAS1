@@ -14,7 +14,7 @@ android {
 
   defaultConfig {
     applicationId = "com.aistudio.masterdnsvpn.rkvptz"
-    minSdk = 29
+    minSdk = 28
     targetSdk = 37
     versionCode = 1
     versionName = "1.0"
