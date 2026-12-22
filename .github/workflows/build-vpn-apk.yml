@@ -56,29 +56,59 @@ jobs:
           grep -rnE "PACKET_DUPLICATION_COUNT|SETUP_PACKET_DUPLICATION_COUNT|PacketDuplication" .upstream/MasterDnsVPN || true
           echo "NOTE: Verify no runtime clamp caps duplication below 12 before cutting release builds."
 
-      - name: Build official HEV SOCKS5 Tunnel AAR (arm64-v8a & armeabi-v7a)
+      - name: Build HEV AAR for Android 9 (API 28)
         run: |
-          mkdir -p app/libs
+          set -euo pipefail
+          mkdir -p app/libs build/hev-aar
           AAR_URL="https://github.com/heiher/hev-socks5-tunnel/releases/download/${HEV_TAG}/hev-socks5-tunnel.aar"
-          if curl -fsSL "$AAR_URL" -o app/libs/hev-socks5-tunnel.aar; then
-            echo "Downloaded official pinned hev-socks5-tunnel.aar (${HEV_TAG})"
-            unzip -l app/libs/hev-socks5-tunnel.aar
-          else
-            echo "Official prebuilt AAR unavailable for ${HEV_TAG}; building from pinned source via ndk-build"
-            export ANDROID_NDK_HOME="${ANDROID_SDK_ROOT}/ndk/${NDK_VERSION}"
-            cd .upstream/hev-socks5-tunnel
-            git submodule update --init --recursive
-            "${ANDROID_NDK_HOME}/ndk-build" -j"$(nproc)" \
-              NDK_PROJECT_PATH=. \
-              APP_BUILD_SCRIPT=Android.mk \
-              NDK_APPLICATION_MK=Application.mk \
-              APP_ABI="arm64-v8a armeabi-v7a"
-            cd ../..
-            mkdir -p app/src/main/jniLibs/arm64-v8a app/src/main/jniLibs/armeabi-v7a
-            cp .upstream/hev-socks5-tunnel/libs/arm64-v8a/libhev-socks5-tunnel.so app/src/main/jniLibs/arm64-v8a/
-            cp .upstream/hev-socks5-tunnel/libs/armeabi-v7a/libhev-socks5-tunnel.so app/src/main/jniLibs/armeabi-v7a/
-          fi
+          curl -fsSL "$AAR_URL" -o build/hev-upstream.aar
+          unzip -q build/hev-upstream.aar -d build/hev-aar
 
+          # Keep the upstream JNI binding and AAR metadata, but rebuild native code
+          # against API 28 so Android 9 devices can load it.
+          test -f build/hev-aar/classes.jar
+          export ANDROID_NDK_HOME="${ANDROID_SDK_ROOT}/ndk/${NDK_VERSION}"
+          cp .upstream/hev-socks5-tunnel/Application.mk build/hev-Application.mk
+          sed -i 's/APP_PLATFORM := android-29/APP_PLATFORM := android-28/' build/hev-Application.mk
+          grep -q 'APP_PLATFORM := android-28' build/hev-Application.mk
+
+          cd .upstream/hev-socks5-tunnel
+          git submodule update --init --recursive
+          "${ANDROID_NDK_HOME}/ndk-build" -j"$(nproc)" \
+            NDK_PROJECT_PATH=. \
+            APP_BUILD_SCRIPT=Android.mk \
+            NDK_APPLICATION_MK="${GITHUB_WORKSPACE}/build/hev-Application.mk" \
+            APP_ABI="arm64-v8a armeabi-v7a"
+          cd "${GITHUB_WORKSPACE}"
+
+          mkdir -p build/hev-aar/jni/arm64-v8a build/hev-aar/jni/armeabi-v7a
+          test -f .upstream/hev-socks5-tunnel/libs/arm64-v8a/libhev-socks5-tunnel.so
+          test -f .upstream/hev-socks5-tunnel/libs/armeabi-v7a/libhev-socks5-tunnel.so
+          cp .upstream/hev-socks5-tunnel/libs/arm64-v8a/libhev-socks5-tunnel.so build/hev-aar/jni/arm64-v8a/
+          cp .upstream/hev-socks5-tunnel/libs/armeabi-v7a/libhev-socks5-tunnel.so build/hev-aar/jni/armeabi-v7a/
+
+          # The library manifest must not impose the old API 29 minimum after
+          # its native libraries have been rebuilt for API 28.
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+          from pathlib import Path
+          p = Path("build/hev-aar/AndroidManifest.xml")
+          if p.exists():
+              tree = ET.parse(p)
+              root = tree.getroot()
+              ns = "{http://schemas.android.com/apk/res/android}"
+              uses_sdk = root.find("uses-sdk")
+              if uses_sdk is None:
+                  uses_sdk = ET.Element("uses-sdk")
+                  root.insert(0, uses_sdk)
+              uses_sdk.set(ns + "minSdkVersion", "28")
+              tree.write(p, encoding="utf-8", xml_declaration=True)
+          PY
+
+          rm -f build/hev-aar/jni/x86/libhev-socks5-tunnel.so \
+                build/hev-aar/jni/x86_64/libhev-socks5-tunnel.so
+          (cd build/hev-aar && zip -qr "${GITHUB_WORKSPACE}/app/libs/hev-socks5-tunnel.aar" .)
+          unzip -l app/libs/hev-socks5-tunnel.aar
       - name: Cross-compile MasterDnsVPN Go engine (arm64-v8a & armeabi-v7a)
         run: |
           export NDK_BIN="${ANDROID_SDK_ROOT}/ndk/${NDK_VERSION}/toolchains/llvm/prebuilt/linux-x86_64/bin"
