@@ -233,7 +233,6 @@ class MasterDnsHevVpnService : VpnService() {
                 .addAddress(profile.tunIpv4, 30)
                 .addRoute("0.0.0.0", 0)
                 .addDnsServer("1.1.1.1")
-                .addDisallowedApplication(packageName) // Extra loop protection for self traffic
             if (profile.ipv6Enabled) {
                 builder.addAddress(profile.tunIpv6, 126)
                 builder.addRoute("::", 0)
