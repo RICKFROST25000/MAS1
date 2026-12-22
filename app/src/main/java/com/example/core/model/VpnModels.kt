@@ -3,10 +3,11 @@ package com.example.core.model
 object UpstreamPins {
     const val MASTERDNS_REPO = "https://github.com/masterking32/MasterDnsVPN"
     const val MASTERDNS_TAG = "v2026.11.18.210322-7198b45"
-    const val MASTERDNS_COMMIT = "7198b45"
+    const val MASTERDNS_COMMIT = "7198b45b86c7def2e226e41bcca3eca8ca2ea502"
 
     const val HEV_REPO = "https://github.com/heiher/hev-socks5-tunnel"
     const val HEV_TAG = "2.21.0"
+    const val HEV_COMMIT = "74a76b9eca60f34b72f333f8664d353a0c9adf20"
     const val HEV_JNI_CLASS = "hev.htproxy.TProxyService"
     const val HEV_NATIVE_LIB = "hev-socks5-tunnel"
 
@@ -18,7 +19,9 @@ object UpstreamPins {
 
     const val MIN_DUPLICATION = 1
     const val DEFAULT_NORMAL_DUPLICATION = 4
-    const val MAX_DUPLICATION = 12
+    const val MAX_NORMAL_DUPLICATION = 10
+    const val MAX_SETUP_DUPLICATION = 12
+    const val MAX_DUPLICATION = MAX_SETUP_DUPLICATION
     const val REQUIRED_PROFILE_COUNT = 3
 
     val SUPPORTED_ABIS = listOf("arm64-v8a", "armeabi-v7a")
@@ -38,26 +41,35 @@ enum class EncryptionMethod(val code: Int, val displayName: String, val requires
 }
 
 enum class ResolverBalancingStrategy(val configValue: String, val displayName: String, val description: String) {
-    ADAPTIVE_SCORE("adaptive", "Adaptive Score", "Weights resolvers by live latency and delivery rate"),
-    ROUND_ROBIN("round_robin", "Round Robin", "Rotates queries evenly across enabled resolvers"),
-    LEAST_LATENCY("least_latency", "Least Latency", "Prefers lowest RTT resolvers with failover"),
-    RANDOM("random", "Random Spread", "Distributes packets randomly to reduce bursts");
+    ADAPTIVE_SCORE("9", "Adaptive Score", "Uses MasterDnsVPN common scoring across resolver health and latency"),
+    ROUND_ROBIN("2", "Round Robin", "Rotates queries evenly across enabled resolvers"),
+    LEAST_LATENCY("4", "Least Latency", "Prefers low-latency resolvers with failover"),
+    RANDOM("1", "Random Spread", "Distributes selections randomly");
 
     companion object {
-        fun fromValue(value: String): ResolverBalancingStrategy =
-            entries.firstOrNull { it.configValue.equals(value, ignoreCase = true) } ?: ADAPTIVE_SCORE
+        fun fromValue(value: String): ResolverBalancingStrategy = when (value.trim().lowercase()) {
+            "adaptive", "common_score", "9" -> ADAPTIVE_SCORE
+            "round_robin", "2", "0" -> ROUND_ROBIN
+            "least_latency", "4" -> LEAST_LATENCY
+            "random", "1" -> RANDOM
+            else -> ADAPTIVE_SCORE
+        }
     }
 }
 
 enum class UdpForwardingMode(val hevValue: String, val displayName: String, val note: String) {
-    DISABLED("disabled", "TCP Only (Safe Default)", "Safest mode until SOCKS5 UDP ASSOCIATE is verified on your VPS"),
-    UDP_OVER_TCP("tcp", "UDP via TCP Relay", "Compatible fallback encapsulated over SOCKS5 TCP framing"),
-    UDP_NATIVE("udp", "Native UDP ASSOCIATE", "Requires verified MasterDnsVPN UDP relay support end-to-end");
+    // Legacy database value only. HEV has no UDP-disabled configuration.
+    DISABLED("tcp", "Legacy DNS-over-TCP setting", "This older setting did not disable UDP and is migrated to the TCP relay mode."),
+    UDP_OVER_TCP("tcp", "DNS UDP over TCP relay", "Recommended compatibility mode. MasterDnsVPN currently forwards SOCKS5 UDP destinations on port 53 only."),
+    UDP_NATIVE("udp", "DNS UDP over UDP relay", "Uses HEV UDP-in-UDP. MasterDnsVPN currently forwards SOCKS5 UDP destinations on port 53 only.");
 
     companion object {
-        fun fromValue(value: String): UdpForwardingMode =
-            entries.firstOrNull { it.name.equals(value, ignoreCase = true) || it.hevValue.equals(value, ignoreCase = true) }
-                ?: UDP_OVER_TCP
+        fun fromValue(value: String): UdpForwardingMode = when (value.trim().uppercase()) {
+            "DISABLED" -> UDP_OVER_TCP
+            "UDP_OVER_TCP", "TCP" -> UDP_OVER_TCP
+            "UDP_NATIVE", "UDP" -> UDP_NATIVE
+            else -> UDP_OVER_TCP
+        }
     }
 }
 
@@ -119,13 +131,14 @@ data class VpnProfile(
     val effectiveNormalDuplication: Int
         get() = packetDuplicationCount.coerceIn(
             UpstreamPins.MIN_DUPLICATION,
-            serverMaxDuplicationLimit.coerceIn(UpstreamPins.MIN_DUPLICATION, UpstreamPins.MAX_DUPLICATION)
+            minOf(serverMaxDuplicationLimit, UpstreamPins.MAX_NORMAL_DUPLICATION)
+                .coerceAtLeast(UpstreamPins.MIN_DUPLICATION)
         )
 
     val effectiveSetupDuplication: Int
         get() = setupPacketDuplicationCount.coerceIn(
             effectiveNormalDuplication,
-            serverMaxDuplicationLimit.coerceIn(effectiveNormalDuplication, UpstreamPins.MAX_DUPLICATION)
+            serverMaxDuplicationLimit.coerceIn(effectiveNormalDuplication, UpstreamPins.MAX_SETUP_DUPLICATION)
         )
 
     val enabledResolvers: List<ResolverEntry>
@@ -248,7 +261,7 @@ object DefaultProfilesFactory {
             resolverBalancing = ResolverBalancingStrategy.RANDOM,
             fastStartEnabled = true,
             ipv6Enabled = false,
-            udpMode = UdpForwardingMode.DISABLED,
+            udpMode = UdpForwardingMode.UDP_OVER_TCP,
             tunMtu = 1420,
             connectTimeoutSec = 25,
             maxRetries = 5,
