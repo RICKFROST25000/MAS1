@@ -21,7 +21,7 @@ object UpstreamPins {
     const val MAX_DUPLICATION = 12
     const val REQUIRED_PROFILE_COUNT = 3
 
-    val SUPPORTED_ABIS = listOf("arm64-v8a", "armeabi-v7a")
+    val SUPPORTED_ABIS = listOf("armeabi-v7a")
 }
 
 enum class EncryptionMethod(val code: Int, val displayName: String, val requiresKey: Boolean) {
