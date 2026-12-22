@@ -175,9 +175,9 @@ jobs:
           readelf -h app/src/main/jniLibs/armeabi-v7a/libmasterdns_bridge.so | grep -q "DYN"
           for ABI in arm64-v8a armeabi-v7a; do
             LIB="app/src/main/jniLibs/${ABI}/libmasterdns_bridge.so"
-            readelf --dyn-syms "${LIB}" | grep -q "Java_com_example_vpn_MasterDnsNative_nativeStart"
-            readelf --dyn-syms "${LIB}" | grep -q "Java_com_example_vpn_MasterDnsNative_nativeStop"
-            readelf --dyn-syms "${LIB}" | grep -q "Java_com_example_vpn_MasterDnsNative_nativeIsRunning"
+            readelf --wide --dyn-syms "${LIB}" | grep -Fq "Java_com_example_vpn_MasterDnsNative_nativeStart"
+            readelf --wide --dyn-syms "${LIB}" | grep -Fq "Java_com_example_vpn_MasterDnsNative_nativeStop"
+            readelf --wide --dyn-syms "${LIB}" | grep -Fq "Java_com_example_vpn_MasterDnsNative_nativeIsRunning"
           done
 
       - name: Run unit and Robolectric tests
