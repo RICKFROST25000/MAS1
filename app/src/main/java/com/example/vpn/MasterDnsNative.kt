@@ -22,13 +22,10 @@ internal object MasterDnsNative {
         else Result.failure(IllegalStateException("MasterDnsVPN JNI bridge could not load: ${error.message}", error))
     }
 
-    @JvmStatic
     private external fun nativeStart(configPath: String, logPath: String): Int
 
-    @JvmStatic
     private external fun nativeStop(): Int
 
-    @JvmStatic
     private external fun nativeIsRunning(): Boolean
 
     fun start(configPath: String, logPath: String): Result<Unit> {
