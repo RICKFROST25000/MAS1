@@ -141,6 +141,39 @@ jobs:
           file build/masterdns-bins/arm64-v8a/masterdnsvpn
           file build/masterdns-bins/armeabi-v7a/masterdnsvpn
 
+      - name: Build and package MasterDnsVPN JNI bridge for Android
+        run: |
+          set -euo pipefail
+          NDK_BIN="${ANDROID_SDK_ROOT}/ndk/${NDK_VERSION}/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          BRIDGE_SRC="${GITHUB_WORKSPACE}/native/masterdns-android-bridge"
+          mkdir -p .upstream/MasterDnsVPN/cmd/androidbridge
+          cp "${BRIDGE_SRC}/main.go" .upstream/MasterDnsVPN/cmd/androidbridge/main.go
+          cp "${BRIDGE_SRC}/bridge_jni.c" .upstream/MasterDnsVPN/cmd/androidbridge/bridge_jni.c
+
+          mkdir -p build/masterdns-bridge/arm64-v8a build/masterdns-bridge/armeabi-v7a
+          (
+            cd .upstream/MasterDnsVPN
+            CGO_ENABLED=1 GOOS=android GOARCH=arm64 \
+              CC="${NDK_BIN}/aarch64-linux-android24-clang" \
+              go build -buildmode=c-shared -trimpath -ldflags="-s -w" \
+                -o "${GITHUB_WORKSPACE}/build/masterdns-bridge/arm64-v8a/libmasterdns_bridge.so" \
+                ./cmd/androidbridge
+
+            CGO_ENABLED=1 GOOS=android GOARCH=arm GOARM=7 \
+              CC="${NDK_BIN}/armv7a-linux-androideabi24-clang" \
+              go build -buildmode=c-shared -trimpath -ldflags="-s -w" \
+                -o "${GITHUB_WORKSPACE}/build/masterdns-bridge/armeabi-v7a/libmasterdns_bridge.so" \
+                ./cmd/androidbridge
+          )
+
+          mkdir -p app/src/main/jniLibs/arm64-v8a app/src/main/jniLibs/armeabi-v7a
+          cp build/masterdns-bridge/arm64-v8a/libmasterdns_bridge.so app/src/main/jniLibs/arm64-v8a/
+          cp build/masterdns-bridge/armeabi-v7a/libmasterdns_bridge.so app/src/main/jniLibs/armeabi-v7a/
+          file app/src/main/jniLibs/arm64-v8a/libmasterdns_bridge.so
+          file app/src/main/jniLibs/armeabi-v7a/libmasterdns_bridge.so
+          readelf -h app/src/main/jniLibs/arm64-v8a/libmasterdns_bridge.so | grep -q "DYN"
+          readelf -h app/src/main/jniLibs/armeabi-v7a/libmasterdns_bridge.so | grep -q "DYN"
+
       - name: Run unit and Robolectric tests
         run: ./gradlew :app:testDebugUnitTest --no-daemon
 
@@ -172,12 +205,8 @@ jobs:
           APK_ENTRIES="$(unzip -Z1 "${APK_PATH}")"
           grep -Fxq "lib/arm64-v8a/libhev-socks5-tunnel.so" <<< "${APK_ENTRIES}"
           grep -Fxq "lib/armeabi-v7a/libhev-socks5-tunnel.so" <<< "${APK_ENTRIES}"
-          if grep -Fq "lib/arm64-v8a/libmasterdns_bridge.so" <<< "${APK_ENTRIES}" ||
-             grep -Fq "lib/armeabi-v7a/libmasterdns_bridge.so" <<< "${APK_ENTRIES}"; then
-            echo "MasterDnsVPN bridge library detected."
-          else
-            echo "WARNING: MasterDnsVPN JNI bridge is still not packaged. This APK is not a complete VPN build."
-          fi
+          grep -Fxq "lib/arm64-v8a/libmasterdns_bridge.so" <<< "${APK_ENTRIES}"
+          grep -Fxq "lib/armeabi-v7a/libmasterdns_bridge.so" <<< "${APK_ENTRIES}"
           "${BUILD_TOOLS}/apksigner" verify --verbose "${APK_PATH}"
           unzip -l "${APK_PATH}" | grep -E "lib/.*\.so|classes\.dex" || true
           mkdir -p /tmp/apk_verify
