@@ -5,8 +5,8 @@ import com.example.core.model.UpstreamPins
 
 object AbiSelector {
     /**
-     * Selects the highest-priority supported ABI from the device ABI list.
-     * Only arm64-v8a and armeabi-v7a are accepted for packaged engine builds.
+     * Selects the first device ABI supported by this ARMv7-only build.
+     * arm64-v8a is intentionally excluded because both engines are packaged for armeabi-v7a only.
      */
     fun selectBestAbi(deviceAbis: List<String> = Build.SUPPORTED_ABIS.toList()): String? {
         return deviceAbis.firstOrNull { abi ->
