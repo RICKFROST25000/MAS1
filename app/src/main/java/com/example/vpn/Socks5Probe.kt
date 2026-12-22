@@ -116,6 +116,29 @@ object Socks5Probe {
         }
     }
 
+    /**
+     * Tests an ordinary app-UID socket without VpnService.protect().
+     * With the VPN active, this connection must traverse Android TUN, HEV,
+     * and the local MasterDnsVPN SOCKS5 listener.
+     */
+    fun probeDirectTcpConnect(
+        targetHost: String,
+        targetPort: Int,
+        timeoutMs: Int = 6000
+    ): Socks5ProbeResult {
+        val startNanos = System.nanoTime()
+        return runCatching {
+            Socket().use { socket ->
+                socket.soTimeout = timeoutMs
+                socket.connect(InetSocketAddress(targetHost, targetPort), timeoutMs)
+                val elapsedMs = ((System.nanoTime() - startNanos) / 1_000_000L).toInt().coerceAtLeast(1)
+                Socks5ProbeResult.Ready(elapsedMs)
+            }
+        }.getOrElse { error ->
+            Socks5ProbeResult.Failed(error.message ?: "Direct VPN-routed connection to $targetHost:$targetPort failed")
+        }
+    }
+
     fun probeTcpConnect(
         proxyHost: String,
         proxyPort: Int,
