@@ -48,7 +48,7 @@ class UnixProtectSocketServer(
             onLog("Protect socket server listening on $socketPath")
             while (isActive) {
                 val client = runCatching { localServer.accept() }.getOrNull() ?: break
-                handleClient(client)
+                launch(Dispatchers.IO) { handleClient(client) }
             }
         }
     }
@@ -58,25 +58,25 @@ class UnixProtectSocketServer(
             client.use { sock ->
                 val inp = sock.inputStream
                 val out = sock.outputStream
-                // Read trigger byte sent alongside SCM_RIGHTS ancillary FD
-                val buffer = ByteArray(1)
-                inp.read(buffer)
+                // The Go peer sends one trigger byte together with SCM_RIGHTS.
+                val trigger = inp.read()
                 val fds = sock.ancillaryFileDescriptors
-                if (fds.isNullOrEmpty()) {
+                if (trigger != 0x01 || fds.isNullOrEmpty()) {
                     out.write(0x00)
                     out.flush()
                     return
                 }
                 var allProtected = true
                 for (fd in fds) {
-                    val pfd = ParcelFileDescriptor.dup(fd)
-                    pfd.use {
-                        val ok = protectFn(it.fd)
-                        if (ok) {
-                            protectedCount.incrementAndGet()
-                        } else {
-                            allProtected = false
+                    val ok = runCatching {
+                        ParcelFileDescriptor.dup(fd).use { duplicate ->
+                            protectFn(duplicate.fd)
                         }
+                    }.getOrDefault(false)
+                    if (ok) {
+                        protectedCount.incrementAndGet()
+                    } else {
+                        allProtected = false
                     }
                 }
                 out.write(if (allProtected) 0x01 else 0x00)
