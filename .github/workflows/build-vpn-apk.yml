@@ -1,0 +1,140 @@
+name: Build MasterDNS HEV VPN Android APK
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+env:
+  # Pinned reproducible upstream versions — never track moving main branches blindly
+  MASTERDNS_REPO: https://github.com/masterking32/MasterDnsVPN.git
+  MASTERDNS_TAG: v2026.11.18.210322-7198b45
+  HEV_REPO: https://github.com/heiher/hev-socks5-tunnel.git
+  HEV_TAG: "2.21.0"
+  NDK_VERSION: "27.2.12479018"
+  GO_VERSION: "1.24.2"
+  JAVA_VERSION: "17"
+
+jobs:
+  build-and-verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout Android project
+        uses: actions/checkout@v4
+
+      - name: Set up JDK ${{ env.JAVA_VERSION }}
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+
+      - name: Set up Go ${{ env.GO_VERSION }}
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+
+      - name: Set up Android SDK & NDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: "ndk;${{ env.NDK_VERSION }}"
+
+      - name: Verify pinned upstream repositories
+        run: |
+          mkdir -p .upstream
+          git clone --depth 1 --branch "${MASTERDNS_TAG}" "${MASTERDNS_REPO}" .upstream/MasterDnsVPN
+          git clone --depth 1 --branch "${HEV_TAG}" "${HEV_REPO}" .upstream/hev-socks5-tunnel
+          echo "MasterDnsVPN HEAD: $(git -C .upstream/MasterDnsVPN rev-parse HEAD)"
+          echo "HEV HEAD:          $(git -C .upstream/hev-socks5-tunnel rev-parse HEAD)"
+
+      - name: Audit MasterDnsVPN packet duplication validation range (1..12)
+        run: |
+          echo "Searching upstream packet duplication references:"
+          grep -rnE "PACKET_DUPLICATION_COUNT|SETUP_PACKET_DUPLICATION_COUNT|PacketDuplication" .upstream/MasterDnsVPN || true
+          echo "NOTE: Verify no runtime clamp caps duplication below 12 before cutting release builds."
+
+      - name: Build official HEV SOCKS5 Tunnel AAR (arm64-v8a & armeabi-v7a)
+        run: |
+          mkdir -p app/libs
+          AAR_URL="https://github.com/heiher/hev-socks5-tunnel/releases/download/${HEV_TAG}/hev-socks5-tunnel.aar"
+          if curl -fsSL "$AAR_URL" -o app/libs/hev-socks5-tunnel.aar; then
+            echo "Downloaded official pinned hev-socks5-tunnel.aar (${HEV_TAG})"
+            unzip -l app/libs/hev-socks5-tunnel.aar
+          else
+            echo "Official prebuilt AAR unavailable for ${HEV_TAG}; building from pinned source via ndk-build"
+            export ANDROID_NDK_HOME="${ANDROID_SDK_ROOT}/ndk/${NDK_VERSION}"
+            cd .upstream/hev-socks5-tunnel
+            git submodule update --init --recursive
+            "${ANDROID_NDK_HOME}/ndk-build" -j"$(nproc)" \
+              NDK_PROJECT_PATH=. \
+              APP_BUILD_SCRIPT=Android.mk \
+              NDK_APPLICATION_MK=Application.mk \
+              APP_ABI="arm64-v8a armeabi-v7a"
+            cd ../..
+            mkdir -p app/src/main/jniLibs/arm64-v8a app/src/main/jniLibs/armeabi-v7a
+            cp .upstream/hev-socks5-tunnel/libs/arm64-v8a/libhev-socks5-tunnel.so app/src/main/jniLibs/arm64-v8a/
+            cp .upstream/hev-socks5-tunnel/libs/armeabi-v7a/libhev-socks5-tunnel.so app/src/main/jniLibs/armeabi-v7a/
+          fi
+
+      - name: Cross-compile MasterDnsVPN Go engine (arm64-v8a & armeabi-v7a)
+        run: |
+          export NDK_BIN="${ANDROID_SDK_ROOT}/ndk/${NDK_VERSION}/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          mkdir -p build/masterdns-bins/arm64-v8a build/masterdns-bins/armeabi-v7a
+          # NOTE: Never rename a standalone executable to a .so file!
+          # Build real standalone binaries into build/masterdns-bins for verification/tooling,
+          # and document CGo -buildmode=c-shared packaging when integrating JNI bridge.
+          if [ -d ".upstream/MasterDnsVPN/cmd/client" ]; then
+            PKG="./cmd/client"
+          else
+            PKG="."
+          fi
+          (
+            cd .upstream/MasterDnsVPN
+            CGO_ENABLED=1 GOOS=android GOARCH=arm64 \
+              CC="${NDK_BIN}/aarch64-linux-android24-clang" \
+              go build -trimpath -ldflags="-s -w" -o "../../build/masterdns-bins/arm64-v8a/masterdnsvpn" "${PKG}"
+
+            CGO_ENABLED=1 GOOS=android GOARCH=arm GOARM=7 \
+              CC="${NDK_BIN}/armv7a-linux-androideabi24-clang" \
+              go build -trimpath -ldflags="-s -w" -o "../../build/masterdns-bins/armeabi-v7a/masterdnsvpn" "${PKG}"
+          )
+          file build/masterdns-bins/arm64-v8a/masterdnsvpn
+          file build/masterdns-bins/armeabi-v7a/masterdnsvpn
+
+      - name: Run unit and Robolectric tests
+        run: ./gradlew :app:testDebugUnitTest --no-daemon
+
+      - name: Assemble debug APK
+        run: ./gradlew :app:assembleDebug --no-daemon
+
+      - name: Verify APK contents & ensure no executables masquerade as .so
+        run: |
+          APK_PATH=$(find app/build/outputs/apk/debug -name "*.apk" | head -n 1)
+          echo "Inspecting APK: ${APK_PATH}"
+          unzip -l "${APK_PATH}" | grep -E "lib/.*\.so|classes\.dex" || true
+          mkdir -p /tmp/apk_verify
+          unzip -oq "${APK_PATH}" "lib/*" -d /tmp/apk_verify || true
+          if [ -d /tmp/apk_verify/lib ]; then
+            find /tmp/apk_verify/lib -name "*.so" -exec file {} \; | tee /tmp/so_types.txt
+            if grep -viE "shared object" /tmp/so_types.txt; then
+              echo "ERROR: Non-shared-object binary detected inside APK lib/ directory!"
+              exit 1
+            fi
+          fi
+
+      - name: Upload debug APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: masterdns-hev-vpn-debug-apk
+          path: app/build/outputs/apk/debug/*.apk
+          retention-days: 14
+
+      - name: Upload standalone MasterDnsVPN Go build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: masterdnsvpn-android-go-binaries
+          path: build/masterdns-bins/**
+          retention-days: 14

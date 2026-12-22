@@ -1,0 +1,6 @@
+{
+  "name": "MasterDNS VPN",
+  "description": "Android DNS-tunneling VPN client integrating MasterDnsVPN and HEV SOCKS5 Tunnel via VpnService with three independent profiles, packet duplication controls, and diagnostics.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

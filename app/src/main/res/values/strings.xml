@@ -1,0 +1,7 @@
+<resources>
+    <string name="app_name">MasterDNS VPN</string>
+    <string name="vpn_notification_channel_name">VPN Tunnel Status</string>
+    <string name="vpn_notification_channel_desc">Shows active MasterDNS VPN tunnel status and disconnect action.</string>
+    <string name="vpn_notification_title">MasterDNS VPN</string>
+    <string name="vpn_action_disconnect">Disconnect</string>
+</resources>
