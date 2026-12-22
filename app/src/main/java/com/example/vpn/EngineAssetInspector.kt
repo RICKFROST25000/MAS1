@@ -35,26 +35,16 @@ class EngineAssetInspector(private val context: Context) {
         if (selectedAbi == null) {
             return false to "Device ABI not in supported list (${UpstreamPins.SUPPORTED_ABIS.joinToString()})"
         }
-        // Check for real Go c-shared JNI bridge library (built via -buildmode=c-shared, NOT a renamed binary)
-        val nativeDirPath = context.applicationInfo.nativeLibraryDir
-        if (!nativeDirPath.isNullOrBlank()) {
-            val cSharedLib = File(nativeDirPath, "libmasterdns_bridge.so")
-            if (cSharedLib.exists() && isValidElfSharedObject(cSharedLib)) {
-                return true to "Go c-shared bridge ready ($selectedAbi): ${cSharedLib.name}"
-            }
+        val bridge = File(context.applicationInfo.nativeLibraryDir, "libmasterdns_bridge.so")
+        if (!bridge.exists() || !isValidElfSharedObject(bridge)) {
+            return false to "Real MasterDnsVPN JNI shared library is missing or invalid for $selectedAbi."
         }
-        // Check for real packaged executable inside app assets or private engine dir
-        val extractedBin = File(context.filesDir, "engine/$selectedAbi/masterdnsvpn")
-        if (extractedBin.exists() && extractedBin.canExecute() && isValidElfExecutable(extractedBin)) {
-            return true to "Executable ready ($selectedAbi): ${extractedBin.name}"
+        return runCatching {
+            Class.forName("com.example.vpn.MasterDnsNative")
+            true to "MasterDnsVPN JNI bridge verified ($selectedAbi): ${bridge.name}"
+        }.getOrElse { error ->
+            false to "MasterDnsVPN JNI bridge could not load for $selectedAbi: ${error.message}"
         }
-        val assetExists = runCatching {
-            context.assets.list("bin/$selectedAbi")?.contains("masterdnsvpn") == true
-        }.getOrDefault(false)
-        if (assetExists) {
-            return false to "Asset found for $selectedAbi, but Android targetSdk ${context.applicationInfo.targetSdkVersion} enforces W^X; build libmasterdns_bridge.so via -buildmode=c-shared in GitHub Actions."
-        }
-        return false to "Not bundled in this APK ($selectedAbi). Build MasterDnsVPN (${UpstreamPins.MASTERDNS_TAG}) via the GitHub Actions workflow."
     }
 
     private fun inspectHev(selectedAbi: String?): Pair<Boolean, String> {
