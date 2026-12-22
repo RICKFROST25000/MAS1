@@ -155,7 +155,14 @@ jobs:
       - name: Verify APK contents & ensure no executables masquerade as .so
         run: |
           APK_PATH=$(find app/build/outputs/apk/debug -name "*.apk" | head -n 1)
+          test -n "${APK_PATH}"
           echo "Inspecting APK: ${APK_PATH}"
+
+          BUILD_TOOLS=$(find "${ANDROID_SDK_ROOT}/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)
+          "${BUILD_TOOLS}/aapt" dump badging "${APK_PATH}" | tee /tmp/apk-badging.txt
+          grep -q "sdkVersion:'28'" /tmp/apk-badging.txt
+          grep -q "armeabi-v7a" <(unzip -Z1 "${APK_PATH}")
+          "${BUILD_TOOLS}/apksigner" verify --verbose "${APK_PATH}"
           unzip -l "${APK_PATH}" | grep -E "lib/.*\.so|classes\.dex" || true
           mkdir -p /tmp/apk_verify
           unzip -oq "${APK_PATH}" "lib/*" -d /tmp/apk_verify || true
