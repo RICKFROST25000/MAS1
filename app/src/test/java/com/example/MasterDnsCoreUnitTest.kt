@@ -112,9 +112,10 @@ class MasterDnsCoreUnitTest {
     }
 
     @Test
-    fun `abi selector prioritizes supported arm64 and armv7 only`() {
-        assertEquals("arm64-v8a", AbiSelector.selectBestAbi(listOf("arm64-v8a", "armeabi-v7a")))
+    fun `abi selector accepts armeabi v7a only`() {
+        assertEquals("armeabi-v7a", AbiSelector.selectBestAbi(listOf("arm64-v8a", "armeabi-v7a")))
         assertEquals("armeabi-v7a", AbiSelector.selectBestAbi(listOf("x86", "armeabi-v7a")))
+        assertNull(AbiSelector.selectBestAbi(listOf("arm64-v8a")))
         assertNull(AbiSelector.selectBestAbi(listOf("x86_64", "x86")))
     }
 
