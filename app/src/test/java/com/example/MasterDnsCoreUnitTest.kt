@@ -88,7 +88,7 @@ class MasterDnsCoreUnitTest {
         assertTrue(redacted.contains("PACKET_DUPLICATION_COUNT = 8"))
         assertTrue(redacted.contains("SETUP_PACKET_DUPLICATION_COUNT = 10"))
         assertTrue(redacted.contains("LISTEN_PORT = 18000"))
-        assertTrue(redacted.contains("PROTECT_SOCKET_PATH ="))
+        assertTrue(redacted.contains("FD_CONTROL_UNIX_SOCKET ="))
 
         val resolvers = MasterDnsConfigGenerator.generateResolversFile(profile)
         assertTrue(resolvers.contains("1.1.1.1"))
