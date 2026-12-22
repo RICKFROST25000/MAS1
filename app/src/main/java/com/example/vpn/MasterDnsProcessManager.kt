@@ -4,80 +4,97 @@ import com.example.core.security.SecretRedactor
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import java.io.BufferedReader
 import java.io.File
-import java.io.InputStreamReader
-import java.util.concurrent.TimeUnit
+import java.io.RandomAccessFile
 
 /**
- * Manages the lifecycle of the real MasterDnsVPN Go client process.
- * Captures stdout/stderr with automatic secret redaction and enforces clean shutdown.
+ * Controls the MasterDnsVPN engine through its JNI shared-library bridge.
+ * No executable is extracted into writable app storage or launched with ProcessBuilder.
  */
 class MasterDnsProcessManager(
     private val onLog: (isError: Boolean, line: String) -> Unit
 ) {
     @Volatile
-    private var process: Process? = null
     private var logJob: Job? = null
+
+    @Volatile
+    private var running = false
+
     private var knownSecrets: Collection<String> = emptyList()
 
     val isProcessAlive: Boolean
-        get() = process?.isAlive == true
+        get() = running && runCatching { MasterDnsNative.isRunning() }.getOrDefault(false)
 
     fun start(
-        binaryPath: String,
         configPath: String,
-        workingDir: File,
+        resolversPath: String,
+        logPath: String,
         secretsToRedact: Collection<String>,
         scope: CoroutineScope
     ): Result<Unit> = runCatching {
         stop()
+        require(File(configPath).isFile) { "MasterDnsVPN config not found: $configPath" }
+        require(File(resolversPath).isFile) { "MasterDnsVPN resolver list not found: $resolversPath" }
+        val logFile = File(logPath)
+        logFile.parentFile?.mkdirs()
+        runCatching { logFile.delete() }
         knownSecrets = secretsToRedact
-        val binary = File(binaryPath)
-        require(binary.exists()) { "MasterDnsVPN binary not found at $binaryPath" }
-        require(binary.canExecute()) { "MasterDnsVPN binary is not executable (check Android W^X / packaging mode)" }
 
-        val pb = ProcessBuilder(binary.absolutePath, "-config", configPath)
-            .directory(workingDir)
-            .redirectErrorStream(false)
+        val started = try {
+            MasterDnsNative.start(configPath, resolversPath, logPath)
+        } catch (error: Throwable) {
+            throw IllegalStateException("Unable to load or start libmasterdns_bridge.so: ${error.message}", error)
+        }
 
-        val proc = pb.start()
-        process = proc
+        if (!started) {
+            val detail = runCatching { MasterDnsNative.lastError() }.getOrNull().orEmpty()
+            throw IllegalStateException(detail.ifBlank { "MasterDnsVPN JNI bridge returned false." })
+        }
+
+        running = true
+        if (!isProcessAlive) {
+            val detail = runCatching { MasterDnsNative.lastError() }.getOrNull().orEmpty()
+            running = false
+            throw IllegalStateException(detail.ifBlank { "MasterDnsVPN stopped immediately after startup." })
+        }
 
         logJob = scope.launch(Dispatchers.IO) {
-            val outJob = launch { streamLogs(proc.inputStream, isError = false) }
-            val errJob = launch { streamLogs(proc.errorStream, isError = true) }
-            outJob.join()
-            errJob.join()
-        }
-    }
-
-    private fun CoroutineScope.streamLogs(stream: java.io.InputStream, isError: Boolean) {
-        runCatching {
-            BufferedReader(InputStreamReader(stream)).use { reader ->
-                while (isActive) {
-                    val line = reader.readLine() ?: break
-                    val redacted = SecretRedactor.redact(line, knownSecrets)
-                    onLog(isError, redacted)
+            var offset = 0L
+            while (isActive && isProcessAlive) {
+                if (logFile.isFile) {
+                    runCatching {
+                        RandomAccessFile(logFile, "r").use { file ->
+                            if (file.length() < offset) offset = 0L
+                            file.seek(offset)
+                            while (true) {
+                                val line = file.readLine() ?: break
+                                offset = file.filePointer
+                                val redacted = SecretRedactor.redact(line, knownSecrets)
+                                if (redacted.isNotBlank()) onLog(false, redacted)
+                            }
+                        }
+                    }.onFailure { error ->
+                        onLog(true, "Unable to read MasterDnsVPN log: ${error.message}")
+                    }
                 }
+                delay(400L)
             }
         }
     }
 
-    fun stop(gracePeriodMs: Long = 2000L) {
-        val current = process ?: return
-        process = null
+    fun stop() {
         logJob?.cancel()
         logJob = null
-        runCatching { current.outputStream.close() }
-        runCatching { current.destroy() }
-        val exited = runCatching {
-            current.waitFor(gracePeriodMs, TimeUnit.MILLISECONDS)
-        }.getOrDefault(false)
-        if (!exited) {
-            runCatching { current.destroyForcibly() }
+        if (running || runCatching { MasterDnsNative.isRunning() }.getOrDefault(false)) {
+            val stopped = runCatching { MasterDnsNative.stop() }.getOrDefault(false)
+            if (!stopped) {
+                val detail = runCatching { MasterDnsNative.lastError() }.getOrNull().orEmpty()
+                onLog(true, detail.ifBlank { "MasterDnsVPN native bridge did not confirm shutdown." })
+            }
         }
+        running = false
     }
 }
